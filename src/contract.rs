@@ -1,5 +1,6 @@
 use crate::log_event;
-use near_sdk::json_types::{Base58CryptoHash, U128};
+use near_sdk::json_types::U128;
+use near_sdk::state::ContractState;
 use near_sdk::{
     env, log, near, require, AccountId, CryptoHash, Gas, GlobalContractId, NearToken, Promise,
     PromiseError,
@@ -73,7 +74,7 @@ impl Contract {
         vault_minting_fee: U128,
         initial_vault_code_hash: CryptoHash,
     ) -> Self {
-        require!(!env::state_exists(), "Contract is already initialized");
+        require!(!Self::state_exists(), "Contract is already initialized");
         require!(
             vault_minting_fee.0 >= VAULT_ACCOUNT_DEPOSIT,
             "Vault minting fee is too low to cover vault account deposit"
@@ -86,9 +87,7 @@ impl Contract {
         Self {
             owner_id,
             vault_minting_fee: vault_minting_fee.0,
-            vault_global_contract: GlobalContractId::CodeHash(Base58CryptoHash::from(
-                initial_vault_code_hash,
-            )),
+            vault_global_contract: GlobalContractId::CodeHash(initial_vault_code_hash),
             vault_count: 0,
         }
     }
@@ -140,9 +139,7 @@ impl Contract {
             .transfer(NearToken::from_yoctonear(VAULT_ACCOUNT_DEPOSIT));
 
         let promise = match &global_contract_id {
-            GlobalContractId::CodeHash(code_hash) => {
-                promise.use_global_contract(CryptoHash::from(*code_hash))
-            }
+            GlobalContractId::CodeHash(code_hash) => promise.use_global_contract(*code_hash),
             GlobalContractId::AccountId(account_id) => {
                 promise.use_global_contract_by_account_id(account_id.clone())
             }
@@ -213,8 +210,7 @@ impl Contract {
     /// Points future mints at an immutable global vault contract identified by code hash.
     pub fn update_vault_code_hash(&mut self, vault_code_hash: CryptoHash) {
         self.assert_owner();
-        self.vault_global_contract =
-            GlobalContractId::CodeHash(Base58CryptoHash::from(vault_code_hash));
+        self.vault_global_contract = GlobalContractId::CodeHash(vault_code_hash);
         log_event!(
             "vault_code_hash_updated",
             near_sdk::serde_json::json!({
@@ -324,7 +320,7 @@ impl Contract {
 
     fn current_vault_code_hash(&self) -> Option<CryptoHash> {
         match &self.vault_global_contract {
-            GlobalContractId::CodeHash(code_hash) => Some(CryptoHash::from(*code_hash)),
+            GlobalContractId::CodeHash(code_hash) => Some(*code_hash),
             GlobalContractId::AccountId(_) => None,
         }
     }

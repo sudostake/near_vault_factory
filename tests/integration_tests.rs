@@ -1,4 +1,4 @@
-use near_sdk::json_types::{Base58CryptoHash, Base64VecU8, U128};
+use near_sdk::json_types::{Base64VecU8, U128};
 use near_sdk::{CryptoHash, GlobalContractId};
 use near_workspaces::network::Sandbox;
 use near_workspaces::types::NearToken;
@@ -153,7 +153,7 @@ async fn integration_mint_vault_uses_global_contract_by_hash(
     let vault_index: u64 = worker.view(&vault_id, "get_index").await?.json()?;
     assert_eq!(vault_index, 0);
 
-    let expected_id = GlobalContractId::CodeHash(Base58CryptoHash::from(code_hash));
+    let expected_id = GlobalContractId::CodeHash(code_hash);
     let vault_global_id: GlobalContractId = worker
         .view(&vault_id, "get_global_contract_id")
         .await?
@@ -223,7 +223,7 @@ async fn integration_mint_vault_uses_global_contract_by_account_id(
     let vault_owner: String = worker.view(&vault_id, "get_owner").await?.json()?;
     assert_eq!(vault_owner, user.id().to_string());
 
-    let expected_id = GlobalContractId::AccountId(publisher.id().clone().into());
+    let expected_id = GlobalContractId::AccountId(publisher.id().clone());
     let vault_global_id: GlobalContractId = worker
         .view(&vault_id, "get_global_contract_id")
         .await?

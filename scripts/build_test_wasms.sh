@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${ROOT_DIR}/tests/res"
-TOOLCHAIN="${CONTRACT_TOOLCHAIN:-1.86.0}"
+TOOLCHAIN="${CONTRACT_TOOLCHAIN:-1.101.0}"
 
 mkdir -p "${OUT_DIR}"
 

@@ -19,10 +19,10 @@ The factory never embeds vault WASM. Factory storage stays O(1): owner, fee, cur
 
 ## SDK and runtime requirements
 
-- `near-sdk` **5.24.1** with the `global-contracts` feature. In 5.24.1, `Promise::use_global_contract` and `Promise::use_global_contract_by_account_id` are feature-gated. The gate was removed in 5.25.0.
-- Reproducible builds use `sourcescan/cargo-near:0.19.0-rust-1.86.0`, matching [sudostake/near_vault](https://github.com/sudostake/near_vault).
+- `near-sdk` **5.33.0**. `GlobalContractId`, `Promise::use_global_contract`, and `Promise::use_global_contract_by_account_id` are unconditional since 5.25.0. The `global-contracts` Cargo feature is still accepted, and it does nothing.
+- Reproducible builds use `sourcescan/cargo-near:0.24.1-rust-1.101.0` (`sha256:062eb093e321024f59bc4c7c586438563921fa610cefcbfc0669c043c45b4882`). That image is Rust 1.101, above `near-sdk` 5.33.0's MSRV of 1.95, and ships `cargo-near` 0.24.1.
 - Global contract actions require a NEAR runtime with NEP-0591 support (nearcore 2.7+ / protocol versions that enable `DeployGlobalContract` and `UseGlobalContract`). Testnet and mainnet currently support these actions.
-- Integration tests use `near-workspaces` **0.22**. Version 0.20 cannot execute the global-contract host functions in sandbox.
+- Integration tests use `near-workspaces` **0.24.2**. Version 0.20 cannot execute the global-contract host functions in sandbox.
 
 ## Vault WASM packaging across the split repos
 
@@ -136,7 +136,7 @@ Install [`cargo-near`](https://github.com/near/cargo-near) and run:
 cargo near build
 ```
 
-Contract WASM is compiled with Rust 1.86 (`rust-toolchain.toml`). `cargo-near` 0.19.1 itself needs a newer host toolchain (1.87+).
+Contract WASM is compiled with Rust 1.101 (`rust-toolchain.toml`), the same compiler as the reproducible-build image. Install the prebuilt [`cargo-near` 0.24.1](https://github.com/near/cargo-near/releases/tag/cargo-near-v0.24.1) binary. Its MSRV is Rust 1.95.
 
 ## How to test locally
 

@@ -2,6 +2,7 @@
 mod tests {
     use crate::contract::{Contract, DEFAULT_VAULT_MINTING_FEE};
     use near_sdk::json_types::U128;
+    use near_sdk::state::ContractState;
     use near_sdk::test_utils::{accounts, VMContextBuilder};
     use near_sdk::testing_env;
     use near_sdk::{AccountId, CryptoHash, GlobalContractId, NearToken};
@@ -51,7 +52,7 @@ mod tests {
         set_context(owner.clone(), NearToken::from_near(0));
         let fee = U128(DEFAULT_VAULT_MINTING_FEE);
         let contract1 = Contract::new(owner.clone(), fee, sample_hash());
-        near_sdk::env::state_write(&contract1);
+        contract1.state_write();
         let _ = Contract::new(owner, fee, sample_hash());
     }
 

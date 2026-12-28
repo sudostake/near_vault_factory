@@ -2,7 +2,7 @@ use near_sdk::json_types::Base64VecU8;
 use near_sdk::{env, near, Promise};
 
 /// Test helper that publishes WASM as a NEP-0591 global contract.
-/// `near-workspaces` 0.22 cannot submit `DeployGlobalContract` actions directly.
+/// Sandbox tests deploy this contract and call it to submit `DeployGlobalContract`.
 #[near(contract_state)]
 #[derive(Default)]
 pub struct Contract {}
