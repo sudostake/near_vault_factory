@@ -1,34 +1,59 @@
 #[cfg(test)]
 mod tests {
-    use crate::contract::Contract;
-    use near_sdk::env;
+    use crate::contract::{Contract, DEFAULT_VAULT_MINTING_FEE};
     use near_sdk::json_types::U128;
+    use near_sdk::state::ContractState;
     use near_sdk::test_utils::{accounts, VMContextBuilder};
     use near_sdk::testing_env;
-    use near_sdk::AccountId;
-    use near_sdk::CryptoHash;
-    use near_sdk::NearToken;
+    use near_sdk::{AccountId, CryptoHash, GlobalContractId, NearToken};
 
-    // Auxiliar fn: create a mock context
     fn set_context(predecessor: AccountId, amount: NearToken) {
         let mut builder = VMContextBuilder::new();
-        builder.predecessor_account_id(predecessor);
-        builder.attached_deposit(amount);
-
+        builder
+            .predecessor_account_id(predecessor)
+            .attached_deposit(amount)
+            .account_balance(NearToken::from_near(100))
+            .storage_usage(1_000);
         testing_env!(builder.build());
+    }
+
+    fn sample_hash() -> CryptoHash {
+        [7u8; 32]
+    }
+
+    fn sample_global_contract() -> GlobalContractId {
+        GlobalContractId::CodeHash(sample_hash())
+    }
+
+    fn account_id_global_contract() -> GlobalContractId {
+        GlobalContractId::AccountId("vault-code.near".parse().unwrap())
+    }
+
+    fn init_contract(owner: AccountId, fee: u128) -> Contract {
+        set_context(owner.clone(), NearToken::from_near(0));
+        Contract::new(owner, U128(fee), sample_global_contract())
     }
 
     #[test]
     fn new_initializes_fields() {
         let owner: AccountId = accounts(0);
-        set_context(owner.clone(), NearToken::from_near(0));
-        let fee = U128(123);
-        let code_hash = CryptoHash::default();
-        let contract = Contract::new(owner.clone(), fee, code_hash);
+        let contract = init_contract(owner.clone(), DEFAULT_VAULT_MINTING_FEE);
         assert_eq!(contract.owner_id(), &owner);
-        assert_eq!(contract.vault_minting_fee(), 123);
-        assert_eq!(contract.vault_code_hash(), code_hash);
+        assert_eq!(contract.vault_minting_fee(), DEFAULT_VAULT_MINTING_FEE);
         assert_eq!(contract.vault_count(), 0);
+        assert_eq!(contract.get_vault_count(), 0);
+        assert_eq!(
+            contract.get_default_vault_minting_fee().0,
+            DEFAULT_VAULT_MINTING_FEE
+        );
+        assert_eq!(
+            contract.get_vault_global_contract(),
+            sample_global_contract()
+        );
+        assert_eq!(
+            contract.get_contract_state().vault_global_contract,
+            sample_global_contract()
+        );
     }
 
     #[test]
@@ -36,12 +61,161 @@ mod tests {
     fn new_reinitialization_panics() {
         let owner: AccountId = accounts(1);
         set_context(owner.clone(), NearToken::from_near(0));
-        let fee = U128(456);
-        let code_hash = CryptoHash::default();
-        let contract1 = Contract::new(owner.clone(), fee, code_hash);
-        // simulate state persisted by writing contract1 to storage
-        env::state_write(&contract1);
-        // second init on existing state should panic
-        let _ = Contract::new(owner, fee, code_hash);
+        let fee = U128(DEFAULT_VAULT_MINTING_FEE);
+        let contract1 = Contract::new(owner.clone(), fee, sample_global_contract());
+        contract1.state_write();
+        let _ = Contract::new(owner, fee, sample_global_contract());
+    }
+
+    #[test]
+    #[should_panic(expected = "Vault minting fee is too low to cover vault account deposit")]
+    fn new_rejects_fee_below_vault_deposit() {
+        let owner: AccountId = accounts(0);
+        set_context(owner.clone(), NearToken::from_near(0));
+        let _ = Contract::new(owner, U128(1), sample_global_contract());
+    }
+
+    #[test]
+    #[should_panic(expected = "Only immutable code-hash global contracts are supported")]
+    fn new_rejects_account_id_global_contract() {
+        let owner: AccountId = accounts(0);
+        set_context(owner.clone(), NearToken::from_near(0));
+        let _ = Contract::new(
+            owner,
+            U128(DEFAULT_VAULT_MINTING_FEE),
+            account_id_global_contract(),
+        );
+    }
+
+    #[test]
+    fn owner_can_update_minting_fee() {
+        let owner: AccountId = accounts(0);
+        let mut contract = init_contract(owner.clone(), DEFAULT_VAULT_MINTING_FEE);
+        set_context(owner, NearToken::from_near(0));
+        contract.update_vault_minting_fee(U128(NearToken::from_near(12).as_yoctonear()));
+        assert_eq!(
+            contract.vault_minting_fee(),
+            NearToken::from_near(12).as_yoctonear()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "Only the factory owner can call this method")]
+    fn non_owner_cannot_update_minting_fee() {
+        let owner: AccountId = accounts(0);
+        let mut contract = init_contract(owner, DEFAULT_VAULT_MINTING_FEE);
+        set_context(accounts(1), NearToken::from_near(0));
+        contract.update_vault_minting_fee(U128(DEFAULT_VAULT_MINTING_FEE));
+    }
+
+    #[test]
+    fn owner_can_update_vault_global_contract() {
+        let owner: AccountId = accounts(0);
+        let mut contract = init_contract(owner.clone(), DEFAULT_VAULT_MINTING_FEE);
+        set_context(owner, NearToken::from_near(0));
+        let next = GlobalContractId::CodeHash([9u8; 32]);
+        contract.update_vault_global_contract(next.clone());
+        assert_eq!(contract.get_vault_global_contract(), next);
+    }
+
+    #[test]
+    #[should_panic(expected = "Only immutable code-hash global contracts are supported")]
+    fn update_vault_global_contract_rejects_account_id() {
+        let owner: AccountId = accounts(0);
+        let mut contract = init_contract(owner.clone(), DEFAULT_VAULT_MINTING_FEE);
+        set_context(owner, NearToken::from_near(0));
+        contract.update_vault_global_contract(account_id_global_contract());
+    }
+
+    #[test]
+    #[should_panic(expected = "Only the factory owner can call this method")]
+    fn non_owner_cannot_update_vault_global_contract() {
+        let owner: AccountId = accounts(0);
+        let mut contract = init_contract(owner, DEFAULT_VAULT_MINTING_FEE);
+        set_context(accounts(1), NearToken::from_near(0));
+        contract.update_vault_global_contract(GlobalContractId::CodeHash([9u8; 32]));
+    }
+
+    #[test]
+    fn mint_vault_increments_counter_without_storing_a_registry() {
+        let owner: AccountId = accounts(0);
+        let user: AccountId = accounts(1);
+        let mut contract = init_contract(owner, DEFAULT_VAULT_MINTING_FEE);
+
+        set_context(user, NearToken::from_yoctonear(DEFAULT_VAULT_MINTING_FEE));
+        let _ = contract.mint_vault();
+
+        assert_eq!(contract.vault_count(), 1);
+        let vault_id = contract.get_vault_account_id(0);
+        assert!(vault_id.as_str().starts_with("vault-0."));
+        assert_eq!(
+            contract.get_vault_global_contract(),
+            sample_global_contract()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "Must attach exactly the vault minting fee")]
+    fn mint_vault_rejects_incorrect_fee() {
+        let owner: AccountId = accounts(0);
+        let mut contract = init_contract(owner, DEFAULT_VAULT_MINTING_FEE);
+        set_context(accounts(1), NearToken::from_near(1));
+        let _ = contract.mint_vault();
+    }
+
+    #[test]
+    #[should_panic(expected = "Vault creation fee has not been set")]
+    fn mint_vault_rejects_zero_fee() {
+        let owner: AccountId = accounts(0);
+        set_context(owner.clone(), NearToken::from_near(0));
+        let mut contract = init_contract(owner, DEFAULT_VAULT_MINTING_FEE);
+        contract.set_vault_minting_fee_for_test(0);
+        set_context(accounts(1), NearToken::from_near(10));
+        let _ = contract.mint_vault();
+    }
+
+    #[test]
+    fn owner_can_transfer_ownership() {
+        let owner: AccountId = accounts(0);
+        let next_owner: AccountId = accounts(1);
+        let mut contract = init_contract(owner.clone(), DEFAULT_VAULT_MINTING_FEE);
+        set_context(owner, NearToken::from_near(0));
+        contract.transfer_ownership(next_owner.clone());
+        assert_eq!(contract.get_owner_id(), next_owner);
+    }
+
+    #[test]
+    #[should_panic(expected = "Only the factory owner can call this method")]
+    fn non_owner_cannot_transfer_ownership() {
+        let owner: AccountId = accounts(0);
+        let mut contract = init_contract(owner, DEFAULT_VAULT_MINTING_FEE);
+        set_context(accounts(1), NearToken::from_near(0));
+        contract.transfer_ownership(accounts(2));
+    }
+
+    #[test]
+    #[should_panic(expected = "New owner must be different from the current owner")]
+    fn transfer_ownership_rejects_same_owner() {
+        let owner: AccountId = accounts(0);
+        let mut contract = init_contract(owner.clone(), DEFAULT_VAULT_MINTING_FEE);
+        set_context(owner.clone(), NearToken::from_near(0));
+        contract.transfer_ownership(owner);
+    }
+
+    #[test]
+    fn owner_can_withdraw_available_balance() {
+        let owner: AccountId = accounts(0);
+        let mut contract = init_contract(owner.clone(), DEFAULT_VAULT_MINTING_FEE);
+        set_context(owner.clone(), NearToken::from_near(0));
+        let _ = contract.withdraw_available_balance(owner);
+    }
+
+    #[test]
+    #[should_panic(expected = "Only the factory owner can call this method")]
+    fn non_owner_cannot_withdraw() {
+        let owner: AccountId = accounts(0);
+        let mut contract = init_contract(owner, DEFAULT_VAULT_MINTING_FEE);
+        set_context(accounts(1), NearToken::from_near(0));
+        let _ = contract.withdraw_available_balance(accounts(1));
     }
 }
