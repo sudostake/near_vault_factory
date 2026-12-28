@@ -1,5 +1,5 @@
-use near_sdk::json_types::{Base64VecU8, U128};
-use near_sdk::CryptoHash;
+use near_sdk::json_types::{Base58CryptoHash, Base64VecU8, U128};
+use near_sdk::{CryptoHash, GlobalContractId};
 use near_workspaces::network::Sandbox;
 use near_workspaces::types::NearToken;
 use near_workspaces::{Account, Contract, ContractState, Worker};
@@ -153,15 +153,22 @@ async fn integration_mint_vault_uses_global_contract_by_hash(
     let vault_index: u64 = worker.view(&vault_id, "get_index").await?.json()?;
     assert_eq!(vault_index, 0);
 
+    let expected_id = GlobalContractId::CodeHash(Base58CryptoHash::from(code_hash));
+    let vault_global_id: GlobalContractId = worker
+        .view(&vault_id, "get_global_contract_id")
+        .await?
+        .json()?;
+    assert_eq!(vault_global_id, expected_id);
+
     let count: u64 = factory.view("get_vault_count").await?.json()?;
     assert_eq!(count, 1);
 
-    let registered: Option<String> = factory
+    let derived_id: String = factory
         .view("get_vault_account_id")
         .args_json(serde_json::json!({ "index": 0u64 }))
         .await?
         .json()?;
-    assert_eq!(registered.as_deref(), Some(vault_id.as_str()));
+    assert_eq!(derived_id, vault_id.as_str());
 
     Ok(())
 }
@@ -215,6 +222,16 @@ async fn integration_mint_vault_uses_global_contract_by_account_id(
 
     let vault_owner: String = worker.view(&vault_id, "get_owner").await?.json()?;
     assert_eq!(vault_owner, user.id().to_string());
+
+    let expected_id = GlobalContractId::AccountId(publisher.id().clone().into());
+    let vault_global_id: GlobalContractId = worker
+        .view(&vault_id, "get_global_contract_id")
+        .await?
+        .json()?;
+    assert_eq!(vault_global_id, expected_id);
+
+    let count: u64 = factory.view("get_vault_count").await?.json()?;
+    assert_eq!(count, 1);
 
     Ok(())
 }

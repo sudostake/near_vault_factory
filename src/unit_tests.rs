@@ -109,7 +109,7 @@ mod tests {
     }
 
     #[test]
-    fn mint_vault_increments_counter_and_registry() {
+    fn mint_vault_increments_counter_without_storing_a_registry() {
         let owner: AccountId = accounts(0);
         let user: AccountId = accounts(1);
         let mut contract = init_contract(owner, DEFAULT_VAULT_MINTING_FEE);
@@ -118,12 +118,33 @@ mod tests {
         let _ = contract.mint_vault();
 
         assert_eq!(contract.vault_count(), 1);
-        let vault_id = contract.get_vault_account_id(0).expect("vault recorded");
+        let vault_id = contract.get_vault_account_id(0);
         assert!(vault_id.as_str().starts_with("vault-0."));
-        let page = contract.get_vaults(0, 10);
-        assert_eq!(page.len(), 1);
-        assert_eq!(page[0].index, 0);
-        assert_eq!(page[0].account_id, vault_id);
+        match contract.get_vault_global_contract() {
+            GlobalContractId::CodeHash(_) => {}
+            GlobalContractId::AccountId(_) => panic!("expected hash-mode global contract"),
+        }
+    }
+
+    #[test]
+    fn mint_vault_uses_the_current_account_id_global_contract() {
+        let owner: AccountId = accounts(0);
+        let mut contract = init_contract(owner.clone(), DEFAULT_VAULT_MINTING_FEE);
+        set_context(owner, NearToken::from_near(0));
+        let publisher: AccountId = "vault-code.near".parse().unwrap();
+        contract.update_vault_global_account_id(publisher.clone());
+
+        set_context(
+            accounts(1),
+            NearToken::from_yoctonear(DEFAULT_VAULT_MINTING_FEE),
+        );
+        let _ = contract.mint_vault();
+
+        assert_eq!(contract.vault_count(), 1);
+        match contract.get_vault_global_contract() {
+            GlobalContractId::AccountId(account_id) => assert_eq!(account_id, publisher),
+            GlobalContractId::CodeHash(_) => panic!("expected account-id global contract"),
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use near_sdk::{near, AccountId, PanicOnDefault};
+use near_sdk::{near, AccountId, GlobalContractId, PanicOnDefault};
 
 /// Minimal vault used by factory tests. Production vault WASM is built from
 /// https://github.com/sudostake/near_vault and must expose the same `new` args.
@@ -7,17 +7,17 @@ use near_sdk::{near, AccountId, PanicOnDefault};
 pub struct Contract {
     owner: AccountId,
     index: u64,
-    version: u64,
+    global_contract_id: GlobalContractId,
 }
 
 #[near]
 impl Contract {
     #[init]
-    pub fn new(owner: AccountId, index: u64, version: u64) -> Self {
+    pub fn new(owner: AccountId, index: u64, global_contract_id: GlobalContractId) -> Self {
         Self {
             owner,
             index,
-            version,
+            global_contract_id,
         }
     }
 
@@ -29,7 +29,7 @@ impl Contract {
         self.index
     }
 
-    pub fn get_version(&self) -> u64 {
-        self.version
+    pub fn get_global_contract_id(&self) -> GlobalContractId {
+        self.global_contract_id.clone()
     }
 }

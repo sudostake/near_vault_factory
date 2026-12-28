@@ -12,9 +12,10 @@ This repository is the standalone successor of `contracts/factory` in [sudostake
    - **by account ID** if later vaults should follow upgrades published under that account
 3. Deploy and initialize this factory with the owner, minting fee, and vault code hash.
 4. Users call `mint_vault` and attach exactly the minting fee (default **10 NEAR**).
-5. The factory creates `vault-<index>.<factory>`, transfers a 0.1 NEAR storage deposit, attaches the global vault contract with `use_global_contract` or `use_global_contract_by_account_id`, and calls vault `new(owner, index, version)`.
+5. The factory creates `vault-<index>.<factory>`, transfers a 0.1 NEAR storage deposit, attaches the global vault contract with `use_global_contract` or `use_global_contract_by_account_id`, and calls vault `new(owner, index, global_contract_id)`.
+6. The factory increments `vault_count` only. It does not keep an on-chain list or map of minted vaults. Each vault stores the `global_contract_id` it was initialized with, and the `vault_minted` event includes the same identifier for indexers.
 
-The factory never embeds vault WASM. It stores only the NEP-0591 identifier.
+The factory never embeds vault WASM. Factory storage stays O(1): owner, fee, current global contract ID, and the next vault index. Vaults are differentiated by the exact NEP-0591 identifier they were minted from, not by a hardcoded version number.
 
 ## SDK and runtime requirements
 
@@ -36,7 +37,19 @@ The factory and vault are separate repositories:
 The vault initializer expected by `mint_vault` is:
 
 ```text
-new(owner: AccountId, index: u64, version: u64)
+new(owner: AccountId, index: u64, global_contract_id: GlobalContractId)
+```
+
+`global_contract_id` is the NEP-0591 identifier the factory used for that mint:
+
+```json
+{ "hash": "<base58 vault code hash>" }
+```
+
+or
+
+```json
+{ "account_id": "vault-code.sudostake.near" }
 ```
 
 Rebuild the committed test fixtures with:
@@ -99,7 +112,7 @@ near contract call-function as-transaction sudostake.near update_vault_global_ac
   sign-as <owner> network-config mainnet sign-with-keychain send
 ```
 
-Hash mode pins every newly minted vault to one immutable code hash. Account-ID mode makes later mints follow whatever code is currently published under that account. Existing vaults keep the identifier they were minted with.
+Hash mode pins every newly minted vault to one immutable code hash. Account-ID mode makes later mints follow whatever code is currently published under that account. Each vault keeps the `GlobalContractId` it was initialized with. The factory itself only remembers the identifier used for the next mint.
 
 ## Contract methods
 
@@ -111,7 +124,9 @@ Hash mode pins every newly minted vault to one immutable code hash. Account-ID m
 - `withdraw_available_balance(recipient)` — owner only
 - `transfer_ownership(new_owner_id)` — owner only
 
-Views: `get_owner_id`, `get_vault_minting_fee`, `get_default_vault_minting_fee`, `get_vault_code_hash`, `get_vault_global_contract`, `get_vault_count`, `get_vault_account_id`, `get_vaults`, `get_contract_state`, `storage_byte_cost`.
+Views: `get_owner_id`, `get_vault_minting_fee`, `get_default_vault_minting_fee`, `get_vault_code_hash`, `get_vault_global_contract`, `get_vault_count`, `get_vault_account_id`, `get_contract_state`, `storage_byte_cost`.
+
+`get_vault_account_id(index)` is a pure helper that returns `vault-<index>.<factory>`. It does not read a stored vault registry.
 
 ## How to build locally
 

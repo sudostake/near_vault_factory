@@ -1,9 +1,8 @@
 use crate::log_event;
 use near_sdk::json_types::{Base58CryptoHash, U128};
-use near_sdk::store::LookupMap;
 use near_sdk::{
-    env, log, near, require, AccountId, BorshStorageKey, CryptoHash, Gas, GlobalContractId,
-    NearToken, Promise, PromiseError,
+    env, log, near, require, AccountId, CryptoHash, Gas, GlobalContractId, NearToken, Promise,
+    PromiseError,
 };
 
 /// Default vault creation fee: 10 NEAR.
@@ -12,20 +11,6 @@ pub const DEFAULT_VAULT_MINTING_FEE: u128 = 10u128.pow(25);
 const VAULT_ACCOUNT_DEPOSIT: u128 = 100_000_000_000_000_000_000_000; // 0.1 NEAR
 const GAS_FOR_VAULT_INIT: Gas = Gas::from_tgas(100);
 const GAS_FOR_MINT_CALLBACK: Gas = Gas::from_tgas(20);
-const VAULT_CODE_VERSION: u64 = 1;
-const MAX_VAULT_PAGE_SIZE: u64 = 100;
-
-#[derive(BorshStorageKey)]
-#[near]
-enum StorageKey {
-    Vaults,
-}
-
-#[near(serializers = [json])]
-pub struct VaultView {
-    pub index: u64,
-    pub account_id: AccountId,
-}
 
 #[near(serializers = [json])]
 pub struct FactoryViewState {
@@ -42,7 +27,6 @@ pub struct Contract {
     vault_minting_fee: u128,
     vault_global_contract: GlobalContractId,
     vault_count: u64,
-    vaults: LookupMap<u64, AccountId>,
 }
 
 impl Default for Contract {
@@ -106,7 +90,6 @@ impl Contract {
                 initial_vault_code_hash,
             )),
             vault_count: 0,
-            vaults: LookupMap::new(StorageKey::Vaults),
         }
     }
 
@@ -132,8 +115,8 @@ impl Contract {
 
         let index = self.vault_count;
         let vault_account_id = vault_account_id(index);
+        let global_contract_id = self.vault_global_contract.clone();
         self.vault_count += 1;
-        self.vaults.insert(index, vault_account_id.clone());
 
         log_event!(
             "vault_minted",
@@ -141,14 +124,14 @@ impl Contract {
                 "owner": caller,
                 "vault": vault_account_id,
                 "index": index,
-                "version": VAULT_CODE_VERSION,
+                "global_contract_id": global_contract_id,
             })
         );
 
         let init_args = near_sdk::serde_json::to_vec(&near_sdk::serde_json::json!({
             "owner": caller,
             "index": index,
-            "version": VAULT_CODE_VERSION,
+            "global_contract_id": global_contract_id,
         }))
         .unwrap_or_else(|_| env::panic_str("Failed to serialize vault init args"));
 
@@ -156,7 +139,7 @@ impl Contract {
             .create_account()
             .transfer(NearToken::from_yoctonear(VAULT_ACCOUNT_DEPOSIT));
 
-        let promise = match &self.vault_global_contract {
+        let promise = match &global_contract_id {
             GlobalContractId::CodeHash(code_hash) => {
                 promise.use_global_contract(CryptoHash::from(*code_hash))
             }
@@ -311,24 +294,9 @@ impl Contract {
         self.vault_count
     }
 
-    pub fn get_vault_account_id(&self, index: u64) -> Option<AccountId> {
-        self.vaults.get(&index).cloned()
-    }
-
-    pub fn get_vaults(&self, from_index: u64, limit: u64) -> Vec<VaultView> {
-        let limit = limit.min(MAX_VAULT_PAGE_SIZE);
-        let mut vaults = Vec::new();
-        let mut index = from_index;
-        while vaults.len() < limit as usize && index < self.vault_count {
-            if let Some(account_id) = self.vaults.get(&index) {
-                vaults.push(VaultView {
-                    index,
-                    account_id: account_id.clone(),
-                });
-            }
-            index += 1;
-        }
-        vaults
+    /// Deterministic vault account ID for `index`. Does not read or write a vault registry.
+    pub fn get_vault_account_id(&self, index: u64) -> AccountId {
+        vault_account_id(index)
     }
 
     pub fn get_contract_state(&self) -> FactoryViewState {
