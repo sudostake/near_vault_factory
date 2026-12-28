@@ -29,8 +29,9 @@ The factory and vault are separate repositories:
 | Artifact | Source | Used for |
 | --- | --- | --- |
 | Production `near_vault` WASM | Build from `sudostake/near_vault` | Publish as a global contract on testnet/mainnet |
-| `tests/res/vault.wasm` | Minimal stub in this repo (`tests/contracts/vault_stub`) | `cargo test` in CI without a sibling checkout |
-| `tests/res/global_publisher.wasm` | Test helper in this repo | Publishes the stub as a global contract in sandbox |
+| Real `near_vault` WASM built during tests | `sudostake/near_vault` `main`, compiled by the sandbox test helper | End-to-end minting against the production vault contract |
+| `tests/res/vault.wasm` | Minimal stub in this repo (`tests/contracts/vault_stub`) | Fast factory sandbox tests that do not need the full vault |
+| `tests/res/global_publisher.wasm` | Test helper in this repo | Publishes vault WASM as a global contract in sandbox |
 
 The vault initializer expected by `mint_vault` is:
 
@@ -141,7 +142,25 @@ Run all tests (unit + integration):
 cargo test
 ```
 
-The committed fixtures in `tests/res/` are enough for CI. Rebuild them only after changing the stub or publisher contracts.
+The committed fixtures in `tests/res/` still cover the stub-vault sandbox tests. Rebuild them only after changing the stub or publisher contracts.
+
+### Real `near_vault` sandbox tests
+
+`cargo test` also builds the real [`sudostake/near_vault`](https://github.com/sudostake/near_vault) contract and mints vaults against that WASM:
+
+1. If `NEAR_VAULT_DIR` or `NEAR_VAULT_PATH` is set, the helper builds that checkout.
+2. Otherwise it clones or updates `https://github.com/sudostake/near_vault` (`main`) into `target/near_vault_cache/near_vault`.
+3. It compiles WASM with `cargo build --locked --target wasm32-unknown-unknown --release` from the vault checkout, so `near_vault`'s `.cargo/config.toml` (`--cfg near`) and `Cargo.lock` are used. The helper does not install `cargo-near` from source.
+4. The compiled bytes are cached in-process with `OnceLock`, then published in sandbox as an immutable NEP-0591 global contract by code hash.
+5. The factory is initialized with `GlobalContractId::CodeHash(vault_code_hash)`. After `mint_vault`, the test calls the real vault views `get_global_contract_id()` and `get_vault_state()` on `vault-0.<factory>` and `vault-1.<factory>`.
+
+Point the helper at a local vault checkout:
+
+```bash
+NEAR_VAULT_DIR=../near_vault cargo test --test real_vault_tests
+```
+
+CI checks out `sudostake/near_vault` next to this repository and sets `NEAR_VAULT_DIR` to that path.
 
 ## How to deploy
 
