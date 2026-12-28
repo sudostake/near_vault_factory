@@ -2,7 +2,8 @@ use crate::log_event;
 use near_sdk::json_types::U128;
 use near_sdk::state::ContractState;
 use near_sdk::{
-    env, log, near, require, AccountId, Gas, GlobalContractId, NearToken, Promise, PromiseError,
+    env, log, near, require, AccountId, CryptoHash, Gas, GlobalContractId, NearToken, Promise,
+    PromiseError,
 };
 
 /// Default vault creation fee: 10 NEAR.
@@ -24,7 +25,7 @@ pub struct FactoryViewState {
 pub struct Contract {
     owner_id: AccountId,
     vault_minting_fee: u128,
-    vault_global_contract: GlobalContractId,
+    vault_code_hash: CryptoHash,
     vault_count: u64,
 }
 
@@ -74,7 +75,7 @@ impl Contract {
             vault_minting_fee.0 >= VAULT_ACCOUNT_DEPOSIT,
             "Vault minting fee is too low to cover vault account deposit"
         );
-        assert_immutable_global_contract(&vault_global_contract);
+        let vault_code_hash = extract_immutable_code_hash(&vault_global_contract);
         log!(
             "Near Vault Factory Initialized. Owner {}, vault_minting_fee {}",
             owner_id,
@@ -83,7 +84,7 @@ impl Contract {
         Self {
             owner_id,
             vault_minting_fee: vault_minting_fee.0,
-            vault_global_contract,
+            vault_code_hash,
             vault_count: 0,
         }
     }
@@ -110,7 +111,7 @@ impl Contract {
 
         let index = self.vault_count;
         let vault_account_id = vault_account_id(index);
-        let global_contract_id = self.vault_global_contract.clone();
+        let global_contract_id = GlobalContractId::CodeHash(self.vault_code_hash);
         self.vault_count += 1;
 
         log_event!(
@@ -130,18 +131,10 @@ impl Contract {
         }))
         .unwrap_or_else(|_| env::panic_str("Failed to serialize vault init args"));
 
-        let promise = Promise::new(vault_account_id.clone())
+        Promise::new(vault_account_id.clone())
             .create_account()
-            .transfer(NearToken::from_yoctonear(VAULT_ACCOUNT_DEPOSIT));
-
-        let promise = match &global_contract_id {
-            GlobalContractId::CodeHash(code_hash) => promise.use_global_contract(*code_hash),
-            GlobalContractId::AccountId(_) => {
-                env::panic_str("Only immutable code-hash global contracts are supported")
-            }
-        };
-
-        promise
+            .transfer(NearToken::from_yoctonear(VAULT_ACCOUNT_DEPOSIT))
+            .use_global_contract(self.vault_code_hash)
             .function_call(
                 "new".to_string(),
                 init_args,
@@ -207,8 +200,7 @@ impl Contract {
     /// Account-ID global contracts are rejected.
     pub fn update_vault_global_contract(&mut self, vault_global_contract: GlobalContractId) {
         self.assert_owner();
-        assert_immutable_global_contract(&vault_global_contract);
-        self.vault_global_contract = vault_global_contract.clone();
+        self.vault_code_hash = extract_immutable_code_hash(&vault_global_contract);
         log_event!(
             "vault_global_contract_updated",
             near_sdk::serde_json::json!({
@@ -262,7 +254,7 @@ impl Contract {
     }
 
     pub fn get_vault_global_contract(&self) -> GlobalContractId {
-        self.vault_global_contract.clone()
+        GlobalContractId::CodeHash(self.vault_code_hash)
     }
 
     pub fn get_vault_count(&self) -> u64 {
@@ -278,7 +270,7 @@ impl Contract {
         FactoryViewState {
             owner_id: self.owner_id.clone(),
             vault_minting_fee: U128(self.vault_minting_fee),
-            vault_global_contract: self.vault_global_contract.clone(),
+            vault_global_contract: GlobalContractId::CodeHash(self.vault_code_hash),
             vault_count: self.vault_count,
         }
     }
@@ -297,11 +289,13 @@ impl Contract {
     }
 }
 
-fn assert_immutable_global_contract(vault_global_contract: &GlobalContractId) {
-    require!(
-        matches!(vault_global_contract, GlobalContractId::CodeHash(_)),
-        "Only immutable code-hash global contracts are supported"
-    );
+fn extract_immutable_code_hash(vault_global_contract: &GlobalContractId) -> CryptoHash {
+    match vault_global_contract {
+        GlobalContractId::CodeHash(code_hash) => *code_hash,
+        GlobalContractId::AccountId(_) => {
+            env::panic_str("Only immutable code-hash global contracts are supported")
+        }
+    }
 }
 
 fn vault_account_id(index: u64) -> AccountId {
