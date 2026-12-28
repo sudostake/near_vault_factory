@@ -48,40 +48,24 @@ async fn publish_vault_by_hash(
     Ok((wasm_hash(&vault_wasm), publisher))
 }
 
-async fn publish_vault_by_account_id(
-    worker: &Worker<Sandbox>,
-) -> Result<Contract, Box<dyn std::error::Error>> {
-    let vault_wasm = std::fs::read(VAULT_WASM_PATH)?;
-    let publisher = deploy_publisher(worker).await?;
-    let outcome = publisher
-        .call("publish_by_account_id")
-        .args_json(serde_json::json!({ "code": Base64VecU8(vault_wasm.clone()) }))
-        .deposit(global_storage_deposit(vault_wasm.len()).saturating_add(NearToken::from_near(1)))
-        .max_gas()
-        .transact()
-        .await?;
-    assert!(
-        outcome.is_success(),
-        "publish_by_account_id failed: {:?}",
-        outcome.into_result().err()
-    );
-    Ok(publisher)
+async fn deploy_factory(worker: &Worker<Sandbox>) -> Result<Contract, Box<dyn std::error::Error>> {
+    let wasm = near_workspaces::compile_project("./").await?;
+    Ok(worker.dev_deploy(&wasm).await?)
 }
 
 async fn init_factory(
     worker: &Worker<Sandbox>,
     owner: &Account,
     fee: U128,
-    vault_code_hash: CryptoHash,
+    vault_global_contract: GlobalContractId,
 ) -> Result<Contract, Box<dyn std::error::Error>> {
-    let wasm = near_workspaces::compile_project("./").await?;
-    let factory = worker.dev_deploy(&wasm).await?;
+    let factory = deploy_factory(worker).await?;
     let outcome = factory
         .call("new")
         .args_json(serde_json::json!({
             "owner_id": owner.id(),
             "vault_minting_fee": fee,
-            "initial_vault_code_hash": vault_code_hash,
+            "vault_global_contract": vault_global_contract,
         }))
         .max_gas()
         .transact()
@@ -94,12 +78,30 @@ async fn init_factory(
     Ok(factory)
 }
 
+fn assert_rejected_account_id(outcome: near_workspaces::result::ExecutionFinalResult) {
+    let err = outcome
+        .into_result()
+        .expect_err("account-id global contract should be rejected");
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("Only immutable code-hash global contracts are supported"),
+        "unexpected rejection: {message}"
+    );
+}
+
 #[tokio::test]
 async fn integration_new_initialization() -> Result<(), Box<dyn std::error::Error>> {
     let worker = near_workspaces::sandbox().await?;
     let owner = worker.dev_create_account().await?;
     let (code_hash, _) = publish_vault_by_hash(&worker).await?;
-    let factory = init_factory(&worker, &owner, U128(DEFAULT_FEE), code_hash).await?;
+    let vault_global_contract = GlobalContractId::CodeHash(code_hash);
+    let factory = init_factory(
+        &worker,
+        &owner,
+        U128(DEFAULT_FEE),
+        vault_global_contract.clone(),
+    )
+    .await?;
 
     let got_owner: String = factory.view("get_owner_id").await?.json()?;
     assert_eq!(got_owner, owner.id().to_string());
@@ -107,8 +109,8 @@ async fn integration_new_initialization() -> Result<(), Box<dyn std::error::Erro
     let got_fee: U128 = factory.view("get_vault_minting_fee").await?.json()?;
     assert_eq!(got_fee.0, DEFAULT_FEE);
 
-    let got_hash: CryptoHash = factory.view("get_vault_code_hash").await?.json()?;
-    assert_eq!(got_hash, code_hash);
+    let got_global: GlobalContractId = factory.view("get_vault_global_contract").await?.json()?;
+    assert_eq!(got_global, vault_global_contract);
 
     let got_count: u64 = factory.view("get_vault_count").await?.json()?;
     assert_eq!(got_count, 0);
@@ -123,7 +125,13 @@ async fn integration_mint_vault_uses_global_contract_by_hash(
     let owner = worker.dev_create_account().await?;
     let user = worker.dev_create_account().await?;
     let (code_hash, _) = publish_vault_by_hash(&worker).await?;
-    let factory = init_factory(&worker, &owner, U128(DEFAULT_FEE), code_hash).await?;
+    let factory = init_factory(
+        &worker,
+        &owner,
+        U128(DEFAULT_FEE),
+        GlobalContractId::CodeHash(code_hash),
+    )
+    .await?;
 
     let outcome = user
         .call(factory.id(), "mint_vault")
@@ -174,64 +182,56 @@ async fn integration_mint_vault_uses_global_contract_by_hash(
 }
 
 #[tokio::test]
-async fn integration_mint_vault_uses_global_contract_by_account_id(
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn integration_rejects_account_id_global_contract() -> Result<(), Box<dyn std::error::Error>>
+{
     let worker = near_workspaces::sandbox().await?;
     let owner = worker.dev_create_account().await?;
-    let user = worker.dev_create_account().await?;
-    let vault_wasm = std::fs::read(VAULT_WASM_PATH)?;
-    let code_hash = wasm_hash(&vault_wasm);
-    let publisher = publish_vault_by_account_id(&worker).await?;
-    let factory = init_factory(&worker, &owner, U128(DEFAULT_FEE), code_hash).await?;
+    let (code_hash, _) = publish_vault_by_hash(&worker).await?;
+    let account_id_global_contract = GlobalContractId::AccountId(owner.id().clone());
 
-    let update = owner
-        .call(factory.id(), "update_vault_global_account_id")
-        .args_json(serde_json::json!({ "account_id": publisher.id() }))
+    let factory = deploy_factory(&worker).await?;
+    let rejected_init = factory
+        .call("new")
+        .args_json(serde_json::json!({
+            "owner_id": owner.id(),
+            "vault_minting_fee": U128(DEFAULT_FEE),
+            "vault_global_contract": account_id_global_contract,
+        }))
         .max_gas()
         .transact()
         .await?;
-    assert!(
-        update.is_success(),
-        "update_vault_global_account_id failed: {:?}",
-        update.into_result().err()
-    );
+    assert_rejected_account_id(rejected_init);
 
-    let outcome = user
-        .call(factory.id(), "mint_vault")
-        .deposit(NearToken::from_yoctonear(DEFAULT_FEE))
+    let factory = init_factory(
+        &worker,
+        &owner,
+        U128(DEFAULT_FEE),
+        GlobalContractId::CodeHash(code_hash),
+    )
+    .await?;
+    let rejected_update = owner
+        .call(factory.id(), "update_vault_global_contract")
+        .args_json(serde_json::json!({
+            "vault_global_contract": GlobalContractId::AccountId(owner.id().clone()),
+        }))
         .max_gas()
         .transact()
         .await?;
-    assert!(
-        outcome.is_success(),
-        "mint_vault by account id failed: {:?}",
-        outcome.into_result().err()
-    );
+    assert_rejected_account_id(rejected_update);
 
-    let vault_id: near_workspaces::AccountId = format!("vault-0.{}", factory.id()).parse()?;
-    let vault_account = worker.view_account(&vault_id).await?;
-    match vault_account.contract_state {
-        ContractState::GlobalAccountId(account_id) => {
-            assert_eq!(account_id, *publisher.id());
-        }
-        state => panic!(
-            "expected vault to reference a global contract account, got {:?}",
-            state
-        ),
-    }
+    let got_global: GlobalContractId = factory.view("get_vault_global_contract").await?.json()?;
+    assert_eq!(got_global, GlobalContractId::CodeHash(code_hash));
 
-    let vault_owner: String = worker.view(&vault_id, "get_owner").await?.json()?;
-    assert_eq!(vault_owner, user.id().to_string());
-
-    let expected_id = GlobalContractId::AccountId(publisher.id().clone());
-    let vault_global_id: GlobalContractId = worker
-        .view(&vault_id, "get_global_contract_id")
+    let next = GlobalContractId::CodeHash([9u8; 32]);
+    owner
+        .call(factory.id(), "update_vault_global_contract")
+        .args_json(serde_json::json!({ "vault_global_contract": next }))
+        .max_gas()
+        .transact()
         .await?
-        .json()?;
-    assert_eq!(vault_global_id, expected_id);
-
-    let count: u64 = factory.view("get_vault_count").await?.json()?;
-    assert_eq!(count, 1);
+        .into_result()?;
+    let updated: GlobalContractId = factory.view("get_vault_global_contract").await?.json()?;
+    assert_eq!(updated, next);
 
     Ok(())
 }
@@ -243,7 +243,13 @@ async fn integration_owner_admin_and_withdraw() -> Result<(), Box<dyn std::error
     let user = worker.dev_create_account().await?;
     let next_owner = worker.dev_create_account().await?;
     let (code_hash, _) = publish_vault_by_hash(&worker).await?;
-    let factory = init_factory(&worker, &owner, U128(DEFAULT_FEE), code_hash).await?;
+    let factory = init_factory(
+        &worker,
+        &owner,
+        U128(DEFAULT_FEE),
+        GlobalContractId::CodeHash(code_hash),
+    )
+    .await?;
 
     user.call(factory.id(), "mint_vault")
         .deposit(NearToken::from_yoctonear(DEFAULT_FEE))

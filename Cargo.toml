@@ -36,8 +36,8 @@ container_build_command = [
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [dependencies]
-# NEP-0591 (`GlobalContractId`, `Promise::use_global_contract`,
-# `Promise::use_global_contract_by_account_id`) is unconditional since near-sdk 5.25.0.
+# NEP-0591 (`GlobalContractId`, `Promise::use_global_contract`) is unconditional
+# since near-sdk 5.25.0. The factory accepts only `GlobalContractId::CodeHash`.
 # The `global-contracts` Cargo feature remains only as a no-op for older manifests.
 near-sdk = "5.33.0"
 

@@ -21,9 +21,17 @@ mod tests {
         [7u8; 32]
     }
 
+    fn sample_global_contract() -> GlobalContractId {
+        GlobalContractId::CodeHash(sample_hash())
+    }
+
+    fn account_id_global_contract() -> GlobalContractId {
+        GlobalContractId::AccountId("vault-code.near".parse().unwrap())
+    }
+
     fn init_contract(owner: AccountId, fee: u128) -> Contract {
         set_context(owner.clone(), NearToken::from_near(0));
-        Contract::new(owner, U128(fee), sample_hash())
+        Contract::new(owner, U128(fee), sample_global_contract())
     }
 
     #[test]
@@ -32,17 +40,20 @@ mod tests {
         let contract = init_contract(owner.clone(), DEFAULT_VAULT_MINTING_FEE);
         assert_eq!(contract.owner_id(), &owner);
         assert_eq!(contract.vault_minting_fee(), DEFAULT_VAULT_MINTING_FEE);
-        assert_eq!(contract.vault_code_hash(), sample_hash());
         assert_eq!(contract.vault_count(), 0);
         assert_eq!(contract.get_vault_count(), 0);
         assert_eq!(
             contract.get_default_vault_minting_fee().0,
             DEFAULT_VAULT_MINTING_FEE
         );
-        match contract.get_vault_global_contract() {
-            GlobalContractId::CodeHash(_) => {}
-            GlobalContractId::AccountId(_) => panic!("expected hash-mode global contract"),
-        }
+        assert_eq!(
+            contract.get_vault_global_contract(),
+            sample_global_contract()
+        );
+        assert_eq!(
+            contract.get_contract_state().vault_global_contract,
+            sample_global_contract()
+        );
     }
 
     #[test]
@@ -51,9 +62,9 @@ mod tests {
         let owner: AccountId = accounts(1);
         set_context(owner.clone(), NearToken::from_near(0));
         let fee = U128(DEFAULT_VAULT_MINTING_FEE);
-        let contract1 = Contract::new(owner.clone(), fee, sample_hash());
+        let contract1 = Contract::new(owner.clone(), fee, sample_global_contract());
         contract1.state_write();
-        let _ = Contract::new(owner, fee, sample_hash());
+        let _ = Contract::new(owner, fee, sample_global_contract());
     }
 
     #[test]
@@ -61,7 +72,19 @@ mod tests {
     fn new_rejects_fee_below_vault_deposit() {
         let owner: AccountId = accounts(0);
         set_context(owner.clone(), NearToken::from_near(0));
-        let _ = Contract::new(owner, U128(1), sample_hash());
+        let _ = Contract::new(owner, U128(1), sample_global_contract());
+    }
+
+    #[test]
+    #[should_panic(expected = "Only immutable code-hash global contracts are supported")]
+    fn new_rejects_account_id_global_contract() {
+        let owner: AccountId = accounts(0);
+        set_context(owner.clone(), NearToken::from_near(0));
+        let _ = Contract::new(
+            owner,
+            U128(DEFAULT_VAULT_MINTING_FEE),
+            account_id_global_contract(),
+        );
     }
 
     #[test]
@@ -86,27 +109,31 @@ mod tests {
     }
 
     #[test]
-    fn owner_can_update_vault_code_hash() {
+    fn owner_can_update_vault_global_contract() {
         let owner: AccountId = accounts(0);
         let mut contract = init_contract(owner.clone(), DEFAULT_VAULT_MINTING_FEE);
         set_context(owner, NearToken::from_near(0));
-        let next_hash = [9u8; 32];
-        contract.update_vault_code_hash(next_hash);
-        assert_eq!(contract.get_vault_code_hash(), next_hash);
+        let next = GlobalContractId::CodeHash([9u8; 32]);
+        contract.update_vault_global_contract(next.clone());
+        assert_eq!(contract.get_vault_global_contract(), next);
     }
 
     #[test]
-    fn owner_can_switch_to_account_id_global_contract() {
+    #[should_panic(expected = "Only immutable code-hash global contracts are supported")]
+    fn update_vault_global_contract_rejects_account_id() {
         let owner: AccountId = accounts(0);
         let mut contract = init_contract(owner.clone(), DEFAULT_VAULT_MINTING_FEE);
         set_context(owner, NearToken::from_near(0));
-        let publisher: AccountId = "vault-code.near".parse().unwrap();
-        contract.update_vault_global_account_id(publisher.clone());
-        match contract.get_vault_global_contract() {
-            GlobalContractId::AccountId(account_id) => assert_eq!(account_id, publisher),
-            GlobalContractId::CodeHash(_) => panic!("expected account-id global contract"),
-        }
-        assert!(contract.get_contract_state().vault_code_hash.is_none());
+        contract.update_vault_global_contract(account_id_global_contract());
+    }
+
+    #[test]
+    #[should_panic(expected = "Only the factory owner can call this method")]
+    fn non_owner_cannot_update_vault_global_contract() {
+        let owner: AccountId = accounts(0);
+        let mut contract = init_contract(owner, DEFAULT_VAULT_MINTING_FEE);
+        set_context(accounts(1), NearToken::from_near(0));
+        contract.update_vault_global_contract(GlobalContractId::CodeHash([9u8; 32]));
     }
 
     #[test]
@@ -121,31 +148,10 @@ mod tests {
         assert_eq!(contract.vault_count(), 1);
         let vault_id = contract.get_vault_account_id(0);
         assert!(vault_id.as_str().starts_with("vault-0."));
-        match contract.get_vault_global_contract() {
-            GlobalContractId::CodeHash(_) => {}
-            GlobalContractId::AccountId(_) => panic!("expected hash-mode global contract"),
-        }
-    }
-
-    #[test]
-    fn mint_vault_uses_the_current_account_id_global_contract() {
-        let owner: AccountId = accounts(0);
-        let mut contract = init_contract(owner.clone(), DEFAULT_VAULT_MINTING_FEE);
-        set_context(owner, NearToken::from_near(0));
-        let publisher: AccountId = "vault-code.near".parse().unwrap();
-        contract.update_vault_global_account_id(publisher.clone());
-
-        set_context(
-            accounts(1),
-            NearToken::from_yoctonear(DEFAULT_VAULT_MINTING_FEE),
+        assert_eq!(
+            contract.get_vault_global_contract(),
+            sample_global_contract()
         );
-        let _ = contract.mint_vault();
-
-        assert_eq!(contract.vault_count(), 1);
-        match contract.get_vault_global_contract() {
-            GlobalContractId::AccountId(account_id) => assert_eq!(account_id, publisher),
-            GlobalContractId::CodeHash(_) => panic!("expected account-id global contract"),
-        }
     }
 
     #[test]

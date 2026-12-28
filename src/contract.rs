@@ -2,8 +2,7 @@ use crate::log_event;
 use near_sdk::json_types::U128;
 use near_sdk::state::ContractState;
 use near_sdk::{
-    env, log, near, require, AccountId, CryptoHash, Gas, GlobalContractId, NearToken, Promise,
-    PromiseError,
+    env, log, near, require, AccountId, Gas, GlobalContractId, NearToken, Promise, PromiseError,
 };
 
 /// Default vault creation fee: 10 NEAR.
@@ -17,7 +16,6 @@ const GAS_FOR_MINT_CALLBACK: Gas = Gas::from_tgas(20);
 pub struct FactoryViewState {
     pub owner_id: AccountId,
     pub vault_minting_fee: U128,
-    pub vault_code_hash: Option<CryptoHash>,
     pub vault_global_contract: GlobalContractId,
     pub vault_count: u64,
 }
@@ -46,11 +44,6 @@ impl Contract {
         self.vault_minting_fee
     }
 
-    pub fn vault_code_hash(&self) -> CryptoHash {
-        self.current_vault_code_hash()
-            .expect("factory is not configured with a vault code hash")
-    }
-
     pub fn vault_count(&self) -> u64 {
         self.vault_count
     }
@@ -65,20 +58,23 @@ impl Contract {
 impl Contract {
     /// Initializes the factory. Only callable by the factory account.
     ///
-    /// `initial_vault_code_hash` must be the hash of a `near_vault` WASM blob that
-    /// has already been published as a NEP-0591 global contract.
+    /// `vault_global_contract` must be a `GlobalContractId::CodeHash` for a
+    /// `near_vault` WASM blob that has already been published as a NEP-0591
+    /// global contract. Account-ID global contracts are rejected so every vault
+    /// minted from one identifier runs the same immutable bytecode.
     #[init]
     #[private]
     pub fn new(
         owner_id: AccountId,
         vault_minting_fee: U128,
-        initial_vault_code_hash: CryptoHash,
+        vault_global_contract: GlobalContractId,
     ) -> Self {
         require!(!Self::state_exists(), "Contract is already initialized");
         require!(
             vault_minting_fee.0 >= VAULT_ACCOUNT_DEPOSIT,
             "Vault minting fee is too low to cover vault account deposit"
         );
+        assert_immutable_global_contract(&vault_global_contract);
         log!(
             "Near Vault Factory Initialized. Owner {}, vault_minting_fee {}",
             owner_id,
@@ -87,7 +83,7 @@ impl Contract {
         Self {
             owner_id,
             vault_minting_fee: vault_minting_fee.0,
-            vault_global_contract: GlobalContractId::CodeHash(initial_vault_code_hash),
+            vault_global_contract,
             vault_count: 0,
         }
     }
@@ -140,8 +136,8 @@ impl Contract {
 
         let promise = match &global_contract_id {
             GlobalContractId::CodeHash(code_hash) => promise.use_global_contract(*code_hash),
-            GlobalContractId::AccountId(account_id) => {
-                promise.use_global_contract_by_account_id(account_id.clone())
+            GlobalContractId::AccountId(_) => {
+                env::panic_str("Only immutable code-hash global contracts are supported")
             }
         };
 
@@ -208,26 +204,15 @@ impl Contract {
     }
 
     /// Points future mints at an immutable global vault contract identified by code hash.
-    pub fn update_vault_code_hash(&mut self, vault_code_hash: CryptoHash) {
+    /// Account-ID global contracts are rejected.
+    pub fn update_vault_global_contract(&mut self, vault_global_contract: GlobalContractId) {
         self.assert_owner();
-        self.vault_global_contract = GlobalContractId::CodeHash(vault_code_hash);
+        assert_immutable_global_contract(&vault_global_contract);
+        self.vault_global_contract = vault_global_contract.clone();
         log_event!(
-            "vault_code_hash_updated",
+            "vault_global_contract_updated",
             near_sdk::serde_json::json!({
-                "vault_code_hash": vault_code_hash,
-            })
-        );
-    }
-
-    /// Points future mints at a global vault contract published under `account_id`.
-    /// Vaults minted after this call follow later upgrades published by that account.
-    pub fn update_vault_global_account_id(&mut self, account_id: AccountId) {
-        self.assert_owner();
-        self.vault_global_contract = GlobalContractId::AccountId(account_id.clone());
-        log_event!(
-            "vault_global_account_id_updated",
-            near_sdk::serde_json::json!({
-                "account_id": account_id,
+                "vault_global_contract": vault_global_contract,
             })
         );
     }
@@ -276,12 +261,6 @@ impl Contract {
         U128(DEFAULT_VAULT_MINTING_FEE)
     }
 
-    /// Returns the configured vault code hash when the factory is in hash mode.
-    pub fn get_vault_code_hash(&self) -> CryptoHash {
-        self.current_vault_code_hash()
-            .unwrap_or_else(|| env::panic_str("Factory is not configured with a vault code hash"))
-    }
-
     pub fn get_vault_global_contract(&self) -> GlobalContractId {
         self.vault_global_contract.clone()
     }
@@ -299,7 +278,6 @@ impl Contract {
         FactoryViewState {
             owner_id: self.owner_id.clone(),
             vault_minting_fee: U128(self.vault_minting_fee),
-            vault_code_hash: self.current_vault_code_hash(),
             vault_global_contract: self.vault_global_contract.clone(),
             vault_count: self.vault_count,
         }
@@ -317,13 +295,13 @@ impl Contract {
             "Only the factory owner can call this method"
         );
     }
+}
 
-    fn current_vault_code_hash(&self) -> Option<CryptoHash> {
-        match &self.vault_global_contract {
-            GlobalContractId::CodeHash(code_hash) => Some(*code_hash),
-            GlobalContractId::AccountId(_) => None,
-        }
-    }
+fn assert_immutable_global_contract(vault_global_contract: &GlobalContractId) {
+    require!(
+        matches!(vault_global_contract, GlobalContractId::CodeHash(_)),
+        "Only immutable code-hash global contracts are supported"
+    );
 }
 
 fn vault_account_id(index: u64) -> AccountId {
