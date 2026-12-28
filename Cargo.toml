@@ -1,12 +1,12 @@
 [package]
 name = "near_vault_factory"
-description = "cargo-near-new-project-description"
+description = "NEAR vault factory that mints per-user vaults from a NEP-0591 global near_vault contract"
 version = "0.1.0"
 edition = "2021"
-# TODO: Fill out the repository field to help NEAR ecosystem tools to discover your project.
+rust-version = "1.86.0"
 # NEP-0330 is automatically implemented for all contracts built with https://github.com/near/cargo-near.
 # Link to the repository will be available via `contract_source_metadata` view-function.
-repository = "https://github.com/<xxx>/<xxx>"
+repository = "https://github.com/sudostake/near_vault_factory"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -15,9 +15,9 @@ crate-type = ["cdylib", "rlib"]
 # in https://github.com/near/NEPs/blob/master/neps/nep-0330.md
 [package.metadata.near.reproducible_build]
 # docker image, descriptor of build environment
-image = "sourcescan/cargo-near:0.15.0-rust-1.86.0"
+image = "sourcescan/cargo-near:0.19.0-rust-1.86.0"
 # tag after colon above serves only descriptive purpose; image is identified by digest
-image_digest = "sha256:aad208b09976f643b56104cc6af87fbb03afadff2e76f9e5e3fa283969e15f8b"
+image_digest = "sha256:772638e343baeeea24e49062c7d424274f3441452cc06ce97fc4e5695b19fecc"
 # list of environment variables names, whose values, if set, will be used as external build parameters
 # in a reproducible manner
 # supported by `sourcescan/cargo-near:0.10.1-rust-1.82.0` image or later images
@@ -36,13 +36,18 @@ container_build_command = [
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [dependencies]
-near-sdk = "5.14"
+# NEP-0591 Promise APIs (`use_global_contract`, `use_global_contract_by_account_id`)
+# are gated behind `global-contracts` in near-sdk 5.24.1. The gate was removed in 5.25.0.
+near-sdk = { version = "=5.24.1", features = ["global-contracts"] }
 
 [dev-dependencies]
-near-sdk = { version = "5.14", features = ["unit-testing"] }
-near-workspaces = { version = "0.20", features = ["unstable"] }
+near-sdk = { version = "=5.24.1", features = ["global-contracts", "unit-testing"] }
+# near-workspaces 0.20 sandbox cannot execute global-contract host functions.
+# 0.22 is the version near-sdk 5.24.1 itself uses for workspace tests.
+near-workspaces = { version = "=0.22.0", features = ["unstable"] }
 tokio = { version = "1.12.0", features = ["full"] }
 serde_json = "1"
+sha2 = "0.10"
 
 [profile.release]
 codegen-units = 1

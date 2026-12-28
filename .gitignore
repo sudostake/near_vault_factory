@@ -1,1 +1,4 @@
 /target
+/res
+tests/contracts/**/target
+

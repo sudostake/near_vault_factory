@@ -30,14 +30,28 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      - name: Install system dependencies for hidapi
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libudev-dev libusb-1.0-0-dev
+          sudo apt-get install -y pkg-config libudev-dev libusb-1.0-0-dev libssl-dev
       - name: Install cargo-near CLI
-        run: cargo install cargo-near --locked
+        run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/near/cargo-near/releases/download/cargo-near-v0.19.1/cargo-near-installer.sh | sh
       - name: Setup kernel parameters
         run: bash scripts/set_kernel_params.sh
       - name: Run tests
         run: cargo test
 
+  contract-build:
+    name: Contract Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install system dependencies for cargo-near
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libudev-dev libusb-1.0-0-dev
+      - name: Install cargo-near CLI
+        run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/near/cargo-near/releases/download/cargo-near-v0.19.1/cargo-near-installer.sh | sh
+      - name: Build contract WASM
+        run: cargo near build non-reproducible-wasm --locked

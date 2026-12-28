@@ -1,8 +1,119 @@
 # near_vault_factory
 
-cargo-near-new-project-description
+NEAR factory that mints per-user vault accounts. Each vault reuses one published `near_vault` WASM blob through [NEP-0591 global contracts](https://docs.near.org/smart-contracts/global-contracts) instead of storing a full copy of the vault code on every subaccount.
 
-## How to Build Locally?
+This repository is the standalone successor of `contracts/factory` in [sudostake/near_contracts](https://github.com/sudostake/near_contracts). Vault business logic lives in [sudostake/near_vault](https://github.com/sudostake/near_vault).
+
+## How minting works
+
+1. Build `near_vault` WASM.
+2. Publish that WASM once as a global contract:
+   - **by code hash** for immutable vaults (recommended for mainnet)
+   - **by account ID** if later vaults should follow upgrades published under that account
+3. Deploy and initialize this factory with the owner, minting fee, and vault code hash.
+4. Users call `mint_vault` and attach exactly the minting fee (default **10 NEAR**).
+5. The factory creates `vault-<index>.<factory>`, transfers a 0.1 NEAR storage deposit, attaches the global vault contract with `use_global_contract` or `use_global_contract_by_account_id`, and calls vault `new(owner, index, version)`.
+
+The factory never embeds vault WASM. It stores only the NEP-0591 identifier.
+
+## SDK and runtime requirements
+
+- `near-sdk` **5.24.1** with the `global-contracts` feature. In 5.24.1, `Promise::use_global_contract` and `Promise::use_global_contract_by_account_id` are feature-gated. The gate was removed in 5.25.0.
+- Reproducible builds use `sourcescan/cargo-near:0.19.0-rust-1.86.0`, matching [sudostake/near_vault](https://github.com/sudostake/near_vault).
+- Global contract actions require a NEAR runtime with NEP-0591 support (nearcore 2.7+ / protocol versions that enable `DeployGlobalContract` and `UseGlobalContract`). Testnet and mainnet currently support these actions.
+- Integration tests use `near-workspaces` **0.22**. Version 0.20 cannot execute the global-contract host functions in sandbox.
+
+## Vault WASM packaging across the split repos
+
+The factory and vault are separate repositories:
+
+| Artifact | Source | Used for |
+| --- | --- | --- |
+| Production `near_vault` WASM | Build from `sudostake/near_vault` | Publish as a global contract on testnet/mainnet |
+| `tests/res/vault.wasm` | Minimal stub in this repo (`tests/contracts/vault_stub`) | `cargo test` in CI without a sibling checkout |
+| `tests/res/global_publisher.wasm` | Test helper in this repo | Publishes the stub as a global contract in sandbox |
+
+The vault initializer expected by `mint_vault` is:
+
+```text
+new(owner: AccountId, index: u64, version: u64)
+```
+
+Rebuild the committed test fixtures with:
+
+```bash
+bash scripts/build_test_wasms.sh
+```
+
+Build production vault WASM from the vault repository:
+
+```bash
+# from a local checkout
+bash scripts/update_vault_wasm.sh ../near_vault
+
+# or clone the default branch
+bash scripts/update_vault_wasm.sh
+```
+
+That script writes `res/vault.wasm`. `res/` is gitignored. CI does not need this file.
+
+## Publish the global vault and factory
+
+Replace `<network>` with `testnet` or `mainnet`. On mainnet the factory account is `sudostake.near`.
+
+```bash
+# 1. Build vault WASM
+bash scripts/update_vault_wasm.sh ../near_vault
+
+# 2. Publish the vault as an immutable global contract (by hash)
+near contract deploy-as-global use-file res/vault.wasm as-global-hash <publisher-account> \
+  network-config <network> sign-with-keychain send
+
+# Optional: publish by account ID if vaults should track upgrades
+# near contract deploy-as-global use-file res/vault.wasm as-global-account-id vault-code.sudostake.near \
+#   network-config <network> sign-with-keychain send
+
+# 3. Compute the vault code hash (must match the published global contract)
+sha256sum res/vault.wasm
+
+# 4. Build and deploy the factory
+cargo near build
+cargo near deploy build-reproducible-wasm sudostake.near
+```
+
+Initialize the factory from the factory account (`new` is private):
+
+```bash
+near contract call-function as-transaction sudostake.near new \
+  json-args '{"owner_id":"<owner>","vault_minting_fee":"10000000000000000000000000","initial_vault_code_hash":[<32 hash bytes>]}' \
+  prepaid-gas '100.0 Tgas' attached-deposit '0 NEAR' \
+  sign-as sudostake.near network-config mainnet sign-with-keychain send
+```
+
+If the vault was published by account ID, the owner can switch minting mode after init:
+
+```bash
+near contract call-function as-transaction sudostake.near update_vault_global_account_id \
+  json-args '{"account_id":"vault-code.sudostake.near"}' \
+  prepaid-gas '30.0 Tgas' attached-deposit '0 NEAR' \
+  sign-as <owner> network-config mainnet sign-with-keychain send
+```
+
+Hash mode pins every newly minted vault to one immutable code hash. Account-ID mode makes later mints follow whatever code is currently published under that account. Existing vaults keep the identifier they were minted with.
+
+## Contract methods
+
+- `new(owner_id, vault_minting_fee, initial_vault_code_hash)` — private initializer
+- `mint_vault()` — payable; attach exactly the minting fee
+- `update_vault_minting_fee(vault_minting_fee)` — owner only
+- `update_vault_code_hash(vault_code_hash)` — owner only; hash mode
+- `update_vault_global_account_id(account_id)` — owner only; account-ID mode
+- `withdraw_available_balance(recipient)` — owner only
+- `transfer_ownership(new_owner_id)` — owner only
+
+Views: `get_owner_id`, `get_vault_minting_fee`, `get_default_vault_minting_fee`, `get_vault_code_hash`, `get_vault_global_contract`, `get_vault_count`, `get_vault_account_id`, `get_vaults`, `get_contract_state`, `storage_byte_cost`.
+
+## How to build locally
 
 Install [`cargo-near`](https://github.com/near/cargo-near) and run:
 
@@ -10,35 +121,33 @@ Install [`cargo-near`](https://github.com/near/cargo-near) and run:
 cargo near build
 ```
 
-## How to Test Locally?
+Contract WASM is compiled with Rust 1.86 (`rust-toolchain.toml`). `cargo-near` 0.19.1 itself needs a newer host toolchain (1.87+).
+
+## How to test locally
 
 Install Docker, [`cargo-near`](https://github.com/near/cargo-near), and set required kernel parameters:
+
 ```bash
 bash scripts/set_kernel_params.sh
-cargo install cargo-near --locked
 ```
 
 Run all tests (unit + integration):
+
 ```bash
 cargo test
 ```
 
-## How to Deploy?
+The committed fixtures in `tests/res/` are enough for CI. Rebuild them only after changing the stub or publisher contracts.
 
-Deployment is automated with GitHub Actions CI/CD pipeline.
-To deploy manually, install [`cargo-near`](https://github.com/near/cargo-near) and run:
+## How to deploy
 
 ```bash
 cargo near deploy build-reproducible-wasm <account-id>
 ```
 
-## Useful Links
+## Useful links
 
-- [cargo-near](https://github.com/near/cargo-near) - NEAR smart contract development toolkit for Rust
-- [near CLI](https://near.cli.rs) - Interact with NEAR blockchain from command line
-- [NEAR Rust SDK Documentation](https://docs.near.org/sdk/rust/introduction)
-- [NEAR Documentation](https://docs.near.org)
-- [NEAR StackOverflow](https://stackoverflow.com/questions/tagged/nearprotocol)
-- [NEAR Discord](https://near.chat)
-- [NEAR Telegram Developers Community Group](https://t.me/neardev)
-- NEAR DevHub: [Telegram](https://t.me/neardevhub), [Twitter](https://twitter.com/neardevhub)
+- [cargo-near](https://github.com/near/cargo-near)
+- [NEAR global contracts](https://docs.near.org/smart-contracts/global-contracts)
+- [NEAR Rust SDK](https://docs.near.org/sdk/rust/introduction)
+- [near_vault](https://github.com/sudostake/near_vault)
