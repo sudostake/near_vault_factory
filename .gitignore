@@ -1,4 +1,5 @@
 /target
 /res
+/near_vault
 tests/contracts/**/target
 
