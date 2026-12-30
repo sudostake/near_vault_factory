@@ -9,7 +9,7 @@ This repository is the standalone successor of `contracts/factory` in [sudostake
 1. Build `near_vault` WASM.
 2. Publish that WASM once as an immutable global contract **by code hash**. The factory rejects account-ID global contracts, because every vault minted from one identifier must run the same bytecode.
 3. Deploy and initialize this factory with the owner, minting fee, and `vault_global_contract` (`{ "hash": "<base58 vault code hash>" }`).
-4. Users call `mint_vault` and attach exactly the minting fee (default **10 NEAR**).
+4. Users call `mint_vault` and attach exactly the minting fee (default **10 NEAR**) plus at least **80 Tgas** prepaid gas.
 5. The factory creates `vault-<index>.<factory>`, transfers a 0.1 NEAR storage deposit, attaches the global vault contract with `use_global_contract`, and calls vault `new(owner, index, global_contract_id)`.
 6. The factory increments `vault_count` only. It does not keep an on-chain list or map of minted vaults. Each vault stores the `global_contract_id` it was initialized with, and the `vault_minted` event includes the same identifier for indexers.
 
@@ -90,7 +90,7 @@ Initialize the factory from the factory account (`new` is private):
 ```bash
 near contract call-function as-transaction sudostake.near new \
   json-args '{"owner_id":"<owner>","vault_minting_fee":"10000000000000000000000000","vault_global_contract":{"hash":"<base58 vault code hash>"}}' \
-  prepaid-gas '100.0 Tgas' attached-deposit '0 NEAR' \
+  prepaid-gas '10.0 Tgas' attached-deposit '0 NEAR' \
   sign-as sudostake.near network-config mainnet sign-with-keychain send
 ```
 
@@ -99,7 +99,7 @@ The owner can point later mints at a different published code hash:
 ```bash
 near contract call-function as-transaction sudostake.near update_vault_global_contract \
   json-args '{"vault_global_contract":{"hash":"<base58 vault code hash>"}}' \
-  prepaid-gas '30.0 Tgas' attached-deposit '0 NEAR' \
+  prepaid-gas '10.0 Tgas' attached-deposit '0 NEAR' \
   sign-as <owner> network-config mainnet sign-with-keychain send
 ```
 
@@ -108,7 +108,7 @@ Each vault keeps the `GlobalContractId` it was initialized with. The factory its
 ## Contract methods
 
 - `new(owner_id, vault_minting_fee, vault_global_contract)` — private initializer; `vault_global_contract` must be a code hash
-- `mint_vault()` — payable; attach exactly the minting fee
+- `mint_vault()` — payable; attach exactly the minting fee and at least **80 Tgas** prepaid gas
 - `update_vault_minting_fee(vault_minting_fee)` — owner only
 - `update_vault_global_contract(vault_global_contract)` — owner only; code hash only
 - `withdraw_available_balance(recipient)` — owner only
@@ -117,6 +117,20 @@ Each vault keeps the `GlobalContractId` it was initialized with. The factory its
 Views: `get_owner_id`, `get_vault_minting_fee`, `get_default_vault_minting_fee`, `get_vault_global_contract`, `get_vault_count`, `get_vault_account_id`, `get_contract_state`, `storage_byte_cost`.
 
 `get_vault_account_id(index)` is a pure helper that returns `vault-<index>.<factory>`. It does not read a stored vault registry.
+
+## Gas
+
+Static reservations are `measured sandbox worst case × 2`, rounded up to a whole Tgas. Measurements used near-workspaces with the real `sudostake/near_vault` WASM.
+
+| Call | Old reservation | Measured worst case | New value |
+| --- | --- | --- | --- |
+| Vault receipt (`create_account` + transfer + `use_global_contract` + `new`) | 100 Tgas | 9.4976 Tgas | **20 Tgas** |
+| `on_vault_minted` (failure/refund path) | 20 Tgas | 1.6357 Tgas | **4 Tgas** |
+| `mint_vault` caller prepaid gas | none (placeholder constants) | 36 Tgas minimum that succeeded | **80 Tgas** recommended / required |
+
+`mint_vault` rejects calls with less than 80 Tgas before incrementing `vault_count` or creating the vault account. The callback reservation covers the refund of `minting fee - 0.1 NEAR` when minting fails.
+
+Owner and initializer calls burnt about 1.6–2.3 Tgas in sandbox. Attach **10 Tgas** for `new`, `update_vault_minting_fee`, `update_vault_global_contract`, `transfer_ownership`, and `withdraw_available_balance`.
 
 ## How to build locally
 

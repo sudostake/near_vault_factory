@@ -1,11 +1,11 @@
 #[cfg(test)]
 mod tests {
-    use crate::contract::{Contract, DEFAULT_VAULT_MINTING_FEE};
+    use crate::contract::{Contract, DEFAULT_VAULT_MINTING_FEE, MIN_GAS_FOR_MINT_VAULT};
     use near_sdk::json_types::U128;
     use near_sdk::state::ContractState;
     use near_sdk::test_utils::{accounts, VMContextBuilder};
     use near_sdk::testing_env;
-    use near_sdk::{AccountId, CryptoHash, GlobalContractId, NearToken};
+    use near_sdk::{AccountId, CryptoHash, Gas, GlobalContractId, NearToken};
 
     fn set_context(predecessor: AccountId, amount: NearToken) {
         let mut builder = VMContextBuilder::new();
@@ -161,6 +161,41 @@ mod tests {
         let mut contract = init_contract(owner, DEFAULT_VAULT_MINTING_FEE);
         set_context(accounts(1), NearToken::from_near(1));
         let _ = contract.mint_vault();
+    }
+
+    #[test]
+    #[should_panic(expected = "Attach at least 80 Tgas of prepaid gas to mint_vault")]
+    fn mint_vault_rejects_insufficient_prepaid_gas() {
+        let owner: AccountId = accounts(0);
+        let mut contract = init_contract(owner, DEFAULT_VAULT_MINTING_FEE);
+        let mut builder = VMContextBuilder::new();
+        builder
+            .predecessor_account_id(accounts(1))
+            .attached_deposit(NearToken::from_yoctonear(DEFAULT_VAULT_MINTING_FEE))
+            .account_balance(NearToken::from_near(100))
+            .storage_usage(1_000)
+            .prepaid_gas(Gas::from_gas(MIN_GAS_FOR_MINT_VAULT.as_gas() - 1));
+        testing_env!(builder.build());
+        let _ = contract.mint_vault();
+    }
+
+    #[test]
+    fn mint_vault_insufficient_prepaid_gas_does_not_increment_count() {
+        let owner: AccountId = accounts(0);
+        let mut contract = init_contract(owner, DEFAULT_VAULT_MINTING_FEE);
+        let mut builder = VMContextBuilder::new();
+        builder
+            .predecessor_account_id(accounts(1))
+            .attached_deposit(NearToken::from_yoctonear(DEFAULT_VAULT_MINTING_FEE))
+            .account_balance(NearToken::from_near(100))
+            .storage_usage(1_000)
+            .prepaid_gas(Gas::from_tgas(10));
+        testing_env!(builder.build());
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _promise = contract.mint_vault();
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(contract.vault_count(), 0);
     }
 
     #[test]
