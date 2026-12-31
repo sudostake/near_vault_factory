@@ -10,8 +10,35 @@ use near_sdk::{
 pub const DEFAULT_VAULT_MINTING_FEE: u128 = 10u128.pow(25);
 /// NEAR transferred to each newly created vault account for storage staking.
 const VAULT_ACCOUNT_DEPOSIT: u128 = 100_000_000_000_000_000_000_000; // 0.1 NEAR
-const GAS_FOR_VAULT_INIT: Gas = Gas::from_tgas(100);
-const GAS_FOR_MINT_CALLBACK: Gas = Gas::from_tgas(20);
+
+/// Multiplier applied to sandbox worst-case measurements when sizing static gas.
+/// 2x covers longer account IDs, modest `near_vault` init growth, and protocol fee drift.
+pub const GAS_SAFETY_FACTOR: u64 = 2;
+
+/// Prepaid gas attached to the vault receipt: `create_account` + 0.1 NEAR transfer +
+/// `use_global_contract` + vault `new`.
+///
+/// Measured worst case in near-workspaces sandbox with the real `near_vault` WASM:
+/// **9.4976 Tgas** (mint of `vault-1`). Direct local `new` burnt 1.9923 Tgas;
+/// the batched receipt is the figure that matters because all four actions share this prepaid gas.
+/// `9.4976 * GAS_SAFETY_FACTOR = 18.9952`, rounded up to **20 Tgas**.
+pub const GAS_FOR_VAULT_INIT: Gas = Gas::from_tgas(20);
+
+/// Static gas reserved for `on_vault_minted`.
+///
+/// Measured worst case is the failure/refund path: **1.6357 Tgas** (callback body + refund
+/// transfer). Success callback burnt 1.2958 Tgas. `1.6357 * GAS_SAFETY_FACTOR = 3.2714`,
+/// rounded up to **4 Tgas**. The reservation must cover the refund so a failed mint can
+/// always return `fee - 0.1 NEAR` to the caller.
+pub const GAS_FOR_MINT_CALLBACK: Gas = Gas::from_tgas(4);
+
+/// Minimum prepaid gas `mint_vault` callers (including the web app) must attach.
+///
+/// After the static reservations above, sandbox binary search found a successful real-vault
+/// mint at **36 Tgas** prepaid. The failure/refund path also completed at 36 Tgas.
+/// `36 * GAS_SAFETY_FACTOR = 72`, rounded up to **80 Tgas**.
+/// The guard runs before `vault_count` is incremented and before the vault account is created.
+pub const MIN_GAS_FOR_MINT_VAULT: Gas = Gas::from_tgas(80);
 
 #[near(serializers = [json])]
 pub struct FactoryViewState {
@@ -107,6 +134,10 @@ impl Contract {
         require!(
             self.vault_minting_fee >= VAULT_ACCOUNT_DEPOSIT,
             "Vault minting fee is too low to cover vault account deposit"
+        );
+        require!(
+            env::prepaid_gas() >= MIN_GAS_FOR_MINT_VAULT,
+            "Attach at least 80 Tgas of prepaid gas to mint_vault"
         );
 
         let index = self.vault_count;
